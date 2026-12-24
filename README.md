@@ -118,6 +118,49 @@ The repeat check matches the same message within 15 minutes on the same form, in
 
 SQLite is suited to a single application server with a local disk and multiple PHP workers. Use an equivalent shared atomic store before running independent instances. This is a contact-form filter. Keep server-level request-size limits and ingress throttling in place for traffic that never presents a valid token.
 
+## Score the ones that get through
+
+`Guard` answers a yes or no question. `Score` answers a better one: how likely is this to be spam? Everyone starts at 50, because a stranger is a coin toss. Good signs, like typing at a human pace and writing real sentences, pull the number down. Bad signs push it up.
+
+Under the hood it's a bell curve. A stranger stands in the middle, each clue moves them a number of standard deviations, and the score is the share of the curve behind them. The first bad sign matters a lot. The fifth hardly moves a score that was already bad. [The math behind the score](docs/scoring.md) explains every choice and lists the ones we'd like you to argue with.
+
+```php
+use NoCaptcha\Score; // src/Score.php, which reads config/score.php
+
+$result = Score::judge($verdict, $_POST, $name, $message, $email);
+// ['decision' => 'ham', 'score' => 53, 'steps' => [...], 'clues' => [...]]
+```
+
+`allow` means deliver it. `ham` means suspected spam: hold it for a person. `spam` means it is past the line. `steps` shows the running total, so you can see why a message landed where it did.
+
+### Make the rules yours
+
+The rules live in [`config/score.php`](config/score.php): how strict to be, what each clue is worth, words and phrases, email providers, and address endings such as `.ru`. Each number is how likely spam would be if that were all you knew. 50 changes nothing, 83 is suspicious, 25 is reassuring. They are starting estimates, not measurements, so keep what you hold back and adjust.
+
+**A static site or a small script:** create `config/score.local.php`, which Git ignores, and return only what you want to change.
+
+```php
+<?php
+return [
+    'tolerance' => -0.5, // Strict is -1.5, balanced is 0, loose is 1.5.
+    'addresses' => ['.??' => 92, '.us' => 50, 'gmail.com' => 60], // Local customers only.
+];
+```
+
+**An app with a database:** pass your saved settings in the same shape. They win over both files.
+
+```php
+$result = Score::judge($verdict, $_POST, $name, $message, $email, $settingsFromYourDatabase);
+```
+
+**WordPress:** return them from the `term13_nocaptcha_score_config` filter, and read the final rules with `term13_nocaptcha_score_config()`. Term 13 Bubble does this, and also adjusts the numbers as you mark messages.
+
+`tolerance` is one number, so a settings screen can be a slider from strict to loose. `Score::lines()` turns it into the two scores where ham and spam start.
+
+Clues merge one by one. Phrases and addresses replace the whole list, so removing a line really removes it. `Score::parseRules()` and `Score::formatRules()` convert a list to and from `viagra = 95` lines for a settings screen. Keep your own word list out of a public repository.
+
+Run the checks with `php tests/score.php`.
+
 ## Add a layer
 
 Run application-specific rules after the verifier and before delivery. Preserve rejections, and move allowed submissions to review when an additional rule fires. Use stable reason codes, describe what can trigger a false positive, and include a demo case or regression test when contributing a rule. Browser signals should be optional, since callers can omit or forge them.

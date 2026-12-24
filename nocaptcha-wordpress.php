@@ -2,7 +2,7 @@
 /**
  * Plugin Name: noCAPTCHA
  * Description: Self-hosted spam verification for compatible forms.
- * Version: 0.1.0
+ * Version: 0.2.0
  * Requires at least: 6.6
  * Requires PHP: 8.1
  * License: GPL-3.0-or-later
@@ -10,12 +10,14 @@
 declare(strict_types=1);
 
 use NoCaptcha\Guard;
+use NoCaptcha\Score;
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
 require_once __DIR__ . '/src/Guard.php';
+require_once __DIR__ . '/src/Score.php';
 
 function term13_nocaptcha_enabled(): bool
 {
@@ -33,6 +35,13 @@ function term13_nocaptcha_guard(int $maxMessageBytes = 16000): Guard
     );
 }
 
+/** The scoring rules for this site: the config file, unless a plugin with settings of its own supplies them. */
+function term13_nocaptcha_score_config(): array
+{
+    /** Return any part of config/score.php, such as ['tolerance' => -0.5, 'addresses' => ['.??' => 92]]. */
+    return Score::config((array) apply_filters('term13_nocaptcha_score_config', []));
+}
+
 function term13_nocaptcha_form_key(string $form): string
 {
     return get_current_blog_id() . ':' . $form;
@@ -44,7 +53,7 @@ function term13_nocaptcha_enqueue(): void
         'term13-nocaptcha',
         plugins_url('public/assets/nocaptcha.js', __FILE__),
         [],
-        '0.1.0',
+        '0.2.0',
         ['strategy' => 'defer', 'in_footer' => true],
     );
 }

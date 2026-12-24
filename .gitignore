@@ -2,3 +2,4 @@
 *.sqlite-*
 .env
 /config.local.php
+/config/score.local.php
