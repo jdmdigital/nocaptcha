@@ -76,6 +76,8 @@ With the default width of 0.5:
 | | 1.0 | 77 | 89 |
 | Loose | 1.5 | 89 | 96 |
 
+noCAPTCHA ships balanced. Bubble starts at 0.25, a little loose, because a message you had to read teaches it something and a message you never saw doesn't.
+
 We slide along the curve, not along the percentages. The ham stays the same width in evidence, so it always takes the same amount of new information to cross it. In percentage points it narrows toward the ends, because out there one point takes more evidence to earn.
 
 ## 5. Worked examples
@@ -140,7 +142,7 @@ Your starting number counts as much as ten messages. Taking the smallest matters
 
 **Words** have no starting weight. They count only when they lean by at least 1 in either direction. Only the five strongest count, each capped at 1.4 (about 80%). Otherwise a long message would win on volume.
 
-**Near copies.** If a message of five or more distinct words shares at least 70% of all the words in it and one you marked as spam (Jaccard similarity), that's a clue of its own: 90 for one match, 97 for two or more. It works from the first message you mark, which is what a person expects.
+**Near copies.** If a message of five or more distinct words shares at least 70% of all the words in it and one you marked as spam (Jaccard similarity), that's a clue of its own: 93 for one match, 98 for two or more. It works from the first message you mark, which is what a person expects.
 
 **New lessons beat old ones.** Every count halves every 90 days:
 
