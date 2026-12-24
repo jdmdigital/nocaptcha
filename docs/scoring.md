@@ -124,7 +124,7 @@ noCAPTCHA has no memory of what you thought of a message. Bubble does. It uses t
 
 **It starts out stupid.** With nothing marked, it uses the weights above and nothing else.
 
-**What it counts.** For every clue, listed phrase, address rule, linked site, and word of 4 to 20 letters, it counts how many spam messages had it (*s*, out of *S*) and how many good ones did (*g*, out of *G*). It never learns a sender's address. Blocking addresses is whack-a-mole, because they change every time.
+**What it counts.** For every clue, listed phrase, address rule, linked site, and word of 4 to 20 letters, it counts how many spam messages had it (*s*, out of *S*) and how many good ones did (*g*, out of *G*). It never learns a sender's address. Blocking addresses is whack-a-mole, because they change every time. It never learns a sender's name either. An early version did, which would have been unfair to the next person named Sophie.
 
 **How much something leans toward spam,** in log odds, kept between −3 and 3:
 
