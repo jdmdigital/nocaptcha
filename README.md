@@ -161,6 +161,14 @@ Clues merge one by one. Phrases and addresses replace the whole list, so removin
 
 Run the checks with `php tests/score.php`.
 
+## Before you open a pull request
+
+**Change the version number** in `nocaptcha-wordpress.php`, in both places: the comment at the top and `TERM13_NOCAPTCHA_VERSION` below it. This goes for people and AI tools alike. Add one to the last number for most changes (0.2.0 → 0.2.1), or to the middle one for something a site owner would call new.
+
+Browsers keep an old script until its address changes, and WordPress ends the address with this number. Load any new script or stylesheet with `TERM13_NOCAPTCHA_VERSION` as its version. Never type a number there.
+
+`.github/workflows/ez-deploy.yml` is how Term 13 updates its own site. It only works for this repository's owner. If you copied the repo, you can delete it.
+
 ## Add a layer
 
 Run application-specific rules after the verifier and before delivery. Preserve rejections, and move allowed submissions to review when an additional rule fires. Use stable reason codes, describe what can trigger a false positive, and include a demo case or regression test when contributing a rule. Browser signals should be optional, since callers can omit or forge them.
