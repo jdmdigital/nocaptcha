@@ -1,0 +1,194 @@
+# How Term 13 puts this plugin on term13.com. If you copied this repo, you can delete this file.
+# This repo is public, so its logs are too. Nothing here may print server paths, addresses, or error details.
+name: EZ Deploy
+run-name: EZ Deploy ${{ github.ref_name }}
+
+on:
+  workflow_dispatch: # Never add a pull request trigger. AWS refuses everything but this workflow, this repo, and its owner.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ez-deploy
+  cancel-in-progress: false
+
+env:
+  APP: nocaptcha
+  MAIN_FILE: nocaptcha-wordpress.php
+  FILES: nocaptcha-wordpress.php LICENSE config src public
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+  AWS_REGION: us-east-2
+
+jobs:
+  permission:
+    name: Permission
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      behind: ${{ steps.branch.outputs.behind }}
+    steps:
+      - name: Only the owner can deploy
+        run: |
+          if [[ $GITHUB_ACTOR != "$GITHUB_REPOSITORY_OWNER" || $GITHUB_TRIGGERING_ACTOR != "$GITHUB_REPOSITORY_OWNER" ]]; then
+            echo "::error::Only $GITHUB_REPOSITORY_OWNER can use EZ Deploy."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Compare this branch to main
+        id: branch
+        run: |
+          behind=$(git rev-list --count "HEAD..origin/$DEFAULT_BRANCH")
+          echo "behind=$behind" >> "$GITHUB_OUTPUT"
+          if (( behind )); then
+            echo "::warning title=This isn't the latest from $DEFAULT_BRANCH::$GITHUB_REF_NAME is missing $behind commit(s) that are in $DEFAULT_BRANCH. Anything in them comes off the live site."
+          fi
+
+  checks:
+    name: Checks
+    needs: permission
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: PHP can read every file
+        run: find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -r -n 1 php -l
+      - name: Node can read every script
+        run: find public -name '*.js' -print0 | xargs -0 -r -n 1 node --check
+      - name: The guard and the score give the right answers
+        run: |
+          php tests/guard.php
+          php tests/score.php
+
+  package:
+    name: Package
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      checksum: ${{ steps.pack.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Add the commit to the version, and pack
+        id: pack
+        run: |
+          set -euo pipefail
+          # 0.1.33 becomes 0.1.33-1a2b3c4 on the server, so browsers get new styles and scripts even if nobody changed the number.
+          version=$(sed -n -E 's/^ \* Version: *([^[:space:]]+).*/\1/p' "$MAIN_FILE" | head -1)
+          [[ -n $version ]] || { echo "::error::$MAIN_FILE has no Version line."; exit 1; }
+          constant=$(sed -n -E "s/^define\( ?'[A-Z0-9_]+_VERSION', '([^']+)'.*/\1/p" "$MAIN_FILE" | head -1)
+          [[ -z $constant || $constant == "$version" ]] || echo "::warning::The top of $MAIN_FILE says $version, but the constant below it says $constant. Using $version for both."
+          version=$version-${GITHUB_SHA::7}
+          sed -i -E "s/^( \* Version: *)[^[:space:]]+.*/\1$version/; s/^(define\( ?'[A-Z0-9_]+_VERSION', ')[^']+'/\1$version'/" "$MAIN_FILE"
+          php -l "$MAIN_FILE"
+          # shellcheck disable=SC2086 # FILES is a list.
+          tar -czf "$RUNNER_TEMP/release.tgz" $FILES
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "checksum=$(sha256sum "$RUNNER_TEMP/release.tgz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.EZ_DEPLOY_ACCOUNT }}:role/EZDeploy-github-nocaptcha
+          mask-aws-account-id: true
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: ez-deploy-${{ github.run_id }}
+      - name: Upload
+        env:
+          CHECKSUM: ${{ steps.pack.outputs.checksum }}
+          BUCKET: term13-ez-deploy-${{ secrets.EZ_DEPLOY_ACCOUNT }}
+        run: aws s3 cp --only-show-errors "$RUNNER_TEMP/release.tgz" "s3://$BUCKET/$APP/$GITHUB_SHA-$CHECKSUM.tgz"
+
+  deploy:
+    name: Deploy
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    outputs:
+      log: ${{ steps.deploy.outputs.log }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.EZ_DEPLOY_ACCOUNT }}:role/EZDeploy-github-nocaptcha
+          mask-aws-account-id: true
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: ez-deploy-${{ github.run_id }}
+      - name: Switch, test, and go back if it fails
+        id: deploy
+        env:
+          CHECKSUM: ${{ needs.package.outputs.checksum }}
+          NODE: ${{ secrets.EZ_DEPLOY_SERVER }}
+        run: |
+          set -euo pipefail
+          id=$(aws ssm send-command --document-name "EZDeploy-$APP" --instance-ids "$NODE" --timeout-seconds 60 \
+            --parameters "commit=$GITHUB_SHA,checksum=$CHECKSUM" --comment "GitHub run $GITHUB_RUN_ID" --query Command.CommandId --output text)
+          echo "The server has it from here. It finishes by itself, even if this page doesn't."
+          status=Pending
+          for _ in {1..120}; do
+            sleep 3
+            # Without a step name, this fails for commands with two steps.
+            status=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$NODE" --plugin-name deploy --query Status --output text 2>/dev/null) || status=Pending
+            [[ $status == Pending || $status == InProgress || $status == Delayed ]] || break
+          done
+          log=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$NODE" --plugin-name deploy --query StandardOutputContent --output text \
+            | sed -E 's#/(srv|var|etc|usr|tmp|run|home|opt|root)/[^ ]*#[path]#g' || true) # The rest is in AWS, under Systems Manager.
+          printf '%s\n' "$log"
+          { echo "log<<EZ-$id"; printf '%s\n' "$log"; echo "EZ-$id"; } >> "$GITHUB_OUTPUT"
+          if [[ $status != Success ]]; then
+            echo "::error::The server said: $status."
+            exit 1
+          fi
+
+  report:
+    name: Report
+    needs: [permission, checks, package, deploy]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Write the report
+        env:
+          PERMISSION: ${{ needs.permission.result }}
+          CHECKS: ${{ needs.checks.result }}
+          PACKAGE: ${{ needs.package.result }}
+          DEPLOY: ${{ needs.deploy.result }}
+          BEHIND: ${{ needs.permission.outputs.behind }}
+          VERSION: ${{ needs.package.outputs.version }}
+          LOG: ${{ needs.deploy.outputs.log }}
+        run: |
+          icon() { case $1 in success) echo "✅ Passed";; skipped) echo "⏭️ Not reached";; cancelled) echo "⛔ Cancelled";; *) echo "❌ Failed";; esac; }
+          from=$(sed -n -E 's/^From ([^ ]+) to .*/\1/p' <<< "$LOG" | head -1)
+          {
+            if [[ $DEPLOY == success ]]; then
+              echo '## Told you that was EZ!'
+              echo; echo "**$VERSION** of $APP is live on [term13.com](https://term13.com). It replaced ${from:-the previous version}."
+              if [[ -n $from && ${from%-*} == "${VERSION%-*}" ]]; then
+                echo; echo "The version number is still ${VERSION%-*}. Nothing's wrong, but next time, change it in \`$MAIN_FILE\`."
+              fi
+            else
+              echo "## Wasn't so \"EZ\" as it turns out..."
+              echo
+              if [[ $DEPLOY == skipped ]]; then
+                echo "**The live site wasn't touched.** It stopped before anything was deployed."
+              elif [[ $LOG == *'BUT IT ALSO FAILS'* ]]; then
+                echo "**Look at the site now.** It went back to the previous version, and that one fails too."
+              elif [[ $LOG == *'Went back to '* ]]; then
+                echo "**The site is back on ${from:-the previous version}, and it works.** $(sed -n 's/^STOPPED: //p' <<< "$LOG" | head -1)"
+              elif [[ $LOG == *'STOPPED: '* ]]; then
+                echo "**The live site wasn't touched.** $(sed -n 's/^STOPPED: //p' <<< "$LOG" | head -1)"
+              else
+                echo "**Check the site.** The server didn't say how it ended. It normally finishes or goes back by itself."
+              fi
+            fi
+            echo; echo "| Step | Result |"; echo "| --- | --- |"
+            echo "| Permission | $(icon "$PERMISSION") |"; echo "| Checks | $(icon "$CHECKS") |"; echo "| Package | $(icon "$PACKAGE") |"; echo "| Deploy | $(icon "$DEPLOY") |"
+            echo; echo "Branch \`$GITHUB_REF_NAME\`, commit \`${GITHUB_SHA::7}\`"
+            if (( ${BEHIND:-0} )); then echo; echo "⚠️ This branch is missing $BEHIND commit(s) that are in \`$DEFAULT_BRANCH\`."; fi
+            if [[ -n $LOG ]]; then echo; echo '<details><summary>What the server did</summary>'; echo; echo '```'; printf '%s\n' "$LOG"; echo '```'; echo '</details>'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
